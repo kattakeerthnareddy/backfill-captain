@@ -66,16 +66,23 @@ class Ledger:
     def __init__(self, path: str | Path, lease_seconds: float = 60.0):
         self.path = str(path)
         self.lease_seconds = lease_seconds
+        self._con: sqlite3.Connection | None = None
         con = self._connect()
         with con:
             con.executescript(SCHEMA)
-        con.close()
 
     def _connect(self) -> sqlite3.Connection:
-        con = sqlite3.connect(self.path, timeout=30.0)
-        con.execute("PRAGMA journal_mode=WAL")
-        con.execute("PRAGMA synchronous=NORMAL")
-        return con
+        # One connection per Ledger instance, reused across operations.
+        # Opening a fresh connection per call measured ~25 ms of ledger
+        # overhead per chunk (4+ opens each); reuse removes most of it
+        # (benchmark/results/). A Ledger instance is single-threaded by
+        # contract: workers are processes, each with its own Ledger;
+        # cross-process safety comes from SQLite WAL, not this handle.
+        if self._con is None:
+            self._con = sqlite3.connect(self.path, timeout=30.0)
+            self._con.execute("PRAGMA journal_mode=WAL")
+            self._con.execute("PRAGMA synchronous=NORMAL")
+        return self._con
 
     def register(self, chunks: list[Chunk]) -> int:
         """Insert chunks that are not already present. Returns newly added count."""
@@ -91,7 +98,6 @@ class Ledger:
                      c.window_end.isoformat(), time.time()),
                 )
                 added += cur.rowcount
-        con.close()
         return added
 
     def claim_next(
@@ -104,41 +110,38 @@ class Ledger:
         con = self._connect()
         now = time.time()
         placeholders = ",".join("?" for _ in exclude) or "''"
-        try:
-            with con:
-                row = con.execute(
-                    f"""
-                    SELECT chunk_id, job, window_start, window_end, attempts FROM chunks
-                    WHERE job = ? AND chunk_id NOT IN ({placeholders}) AND (
-                        state = 'pending'
-                        OR (state = 'failed' AND attempts < ?)
-                        OR (state = 'running' AND lease_until < ?)
-                    )
-                    ORDER BY window_start LIMIT 1
-                    """,
-                    (job, *exclude, max_attempts, now),
-                ).fetchone()
-                if row is None:
-                    return None
-                chunk_id, job_, ws, we, attempts = row
-                updated = con.execute(
-                    """
-                    UPDATE chunks SET state = 'running', attempts = attempts + 1,
-                        lease_until = ?, worker = ?, updated_at = ?
-                    WHERE chunk_id = ? AND (
-                        state = 'pending'
-                        OR (state = 'failed' AND attempts < ?)
-                        OR (state = 'running' AND lease_until < ?)
-                    )
-                    """,
-                    (now + self.lease_seconds, worker, now, chunk_id, max_attempts, now),
-                ).rowcount
-                if updated == 0:
-                    return None  # lost the race; caller retries
-                return {"chunk_id": chunk_id, "job": job_, "window_start": ws,
-                        "window_end": we, "attempt": attempts + 1}
-        finally:
-            con.close()
+        with con:
+            row = con.execute(
+                f"""
+                SELECT chunk_id, job, window_start, window_end, attempts FROM chunks
+                WHERE job = ? AND chunk_id NOT IN ({placeholders}) AND (
+                    state = 'pending'
+                    OR (state = 'failed' AND attempts < ?)
+                    OR (state = 'running' AND lease_until < ?)
+                )
+                ORDER BY window_start LIMIT 1
+                """,
+                (job, *exclude, max_attempts, now),
+            ).fetchone()
+            if row is None:
+                return None
+            chunk_id, job_, ws, we, attempts = row
+            updated = con.execute(
+                """
+                UPDATE chunks SET state = 'running', attempts = attempts + 1,
+                    lease_until = ?, worker = ?, updated_at = ?
+                WHERE chunk_id = ? AND (
+                    state = 'pending'
+                    OR (state = 'failed' AND attempts < ?)
+                    OR (state = 'running' AND lease_until < ?)
+                )
+                """,
+                (now + self.lease_seconds, worker, now, chunk_id, max_attempts, now),
+            ).rowcount
+            if updated == 0:
+                return None  # lost the race; caller retries
+            return {"chunk_id": chunk_id, "job": job_, "window_start": ws,
+                    "window_end": we, "attempt": attempts + 1}
 
     def claim_specific(self, chunk_id: str, worker: str, max_attempts: int = 3) -> bool:
         """Atomically claim one specific chunk if it is runnable.
@@ -147,23 +150,20 @@ class Ledger:
         known chunk, unlike claim_next's queue semantics."""
         con = self._connect()
         now = time.time()
-        try:
-            with con:
-                updated = con.execute(
-                    """
-                    UPDATE chunks SET state = 'running', attempts = attempts + 1,
-                        lease_until = ?, worker = ?, updated_at = ?
-                    WHERE chunk_id = ? AND (
-                        state = 'pending'
-                        OR (state = 'failed' AND attempts < ?)
-                        OR (state = 'running' AND lease_until < ?)
-                    )
-                    """,
-                    (now + self.lease_seconds, worker, now, chunk_id, max_attempts, now),
-                ).rowcount
-                return updated == 1
-        finally:
-            con.close()
+        with con:
+            updated = con.execute(
+                """
+                UPDATE chunks SET state = 'running', attempts = attempts + 1,
+                    lease_until = ?, worker = ?, updated_at = ?
+                WHERE chunk_id = ? AND (
+                    state = 'pending'
+                    OR (state = 'failed' AND attempts < ?)
+                    OR (state = 'running' AND lease_until < ?)
+                )
+                """,
+                (now + self.lease_seconds, worker, now, chunk_id, max_attempts, now),
+            ).rowcount
+            return updated == 1
 
     def defer(self, chunk_id: str) -> None:
         """Return a claimed chunk to pending WITHOUT consuming an attempt.
@@ -181,7 +181,6 @@ class Ledger:
                 " WHERE chunk_id = ? AND state = 'running'",
                 (time.time(), chunk_id),
             )
-        con.close()
 
     def heartbeat(self, chunk_id: str) -> None:
         con = self._connect()
@@ -191,7 +190,6 @@ class Ledger:
                 " WHERE chunk_id = ? AND state = 'running'",
                 (time.time() + self.lease_seconds, time.time(), chunk_id),
             )
-        con.close()
 
     def finish(self, chunk_id: str, ok: bool, error: str | None = None) -> None:
         con = self._connect()
@@ -201,14 +199,12 @@ class Ledger:
                 " lease_until = NULL WHERE chunk_id = ?",
                 ("succeeded" if ok else "failed", error, time.time(), chunk_id),
             )
-        con.close()
 
     def counts(self, job: str) -> dict[str, int]:
         con = self._connect()
         rows = con.execute(
             "SELECT state, COUNT(*) FROM chunks WHERE job = ? GROUP BY state", (job,)
         ).fetchall()
-        con.close()
         return dict(rows)
 
     def rows(self, job: str) -> list[ChunkRow]:
@@ -217,7 +213,6 @@ class Ledger:
             "SELECT chunk_id, state, attempts, worker, last_error FROM chunks"
             " WHERE job = ? ORDER BY window_start", (job,)
         ).fetchall()
-        con.close()
         return [ChunkRow(*r) for r in rows]
 
     # ---- window leases (collision safety with live loads) ----
@@ -230,30 +225,27 @@ class Ledger:
         con = self._connect()
         now = time.time()
         until = now + (seconds if seconds is not None else self.lease_seconds)
-        try:
-            with con:
-                existing = con.execute(
-                    "SELECT holder, lease_until FROM window_leases"
-                    " WHERE job = ? AND window_start = ? AND window_end = ?",
-                    (job, window_start, window_end),
-                ).fetchone()
-                if existing is not None:
-                    holder_, lease_until = existing
-                    if lease_until >= now and holder_ != holder:
-                        return False
-                    con.execute(
-                        "UPDATE window_leases SET holder = ?, lease_until = ?"
-                        " WHERE job = ? AND window_start = ? AND window_end = ?",
-                        (holder, until, job, window_start, window_end),
-                    )
-                    return True
+        with con:
+            existing = con.execute(
+                "SELECT holder, lease_until FROM window_leases"
+                " WHERE job = ? AND window_start = ? AND window_end = ?",
+                (job, window_start, window_end),
+            ).fetchone()
+            if existing is not None:
+                holder_, lease_until = existing
+                if lease_until >= now and holder_ != holder:
+                    return False
                 con.execute(
-                    "INSERT INTO window_leases VALUES (?, ?, ?, ?, ?)",
-                    (job, window_start, window_end, holder, until),
+                    "UPDATE window_leases SET holder = ?, lease_until = ?"
+                    " WHERE job = ? AND window_start = ? AND window_end = ?",
+                    (holder, until, job, window_start, window_end),
                 )
                 return True
-        finally:
-            con.close()
+            con.execute(
+                "INSERT INTO window_leases VALUES (?, ?, ?, ?, ?)",
+                (job, window_start, window_end, holder, until),
+            )
+            return True
 
     def release_window_lease(
         self, job: str, window_start: str, window_end: str, holder: str
@@ -265,4 +257,3 @@ class Ledger:
                 " AND window_end = ? AND holder = ?",
                 (job, window_start, window_end, holder),
             )
-        con.close()
