@@ -14,7 +14,34 @@ from typing import Callable
 
 from .executor import Task
 from .ledger import Ledger
-from .planner import plan
+from .planner import Chunk, plan
+
+
+def execute_chunk(
+    ledger_path: str, job: str, chunk: Chunk, task_fn: Task, max_attempts: int = 3
+) -> str:
+    """The body of one mapped task instance, kept Airflow-free so it is
+    directly unit-testable. Claims its specific chunk, takes the window
+    lease, runs the task, records the outcome."""
+    ledger = Ledger(ledger_path)
+    ws = chunk.window_start.isoformat()
+    we = chunk.window_end.isoformat()
+    worker = f"airflow-{chunk.chunk_id}"
+    if not ledger.claim_specific(chunk.chunk_id, worker, max_attempts=max_attempts):
+        return chunk.chunk_id  # already done or exhausted; idempotent no-op
+    if not ledger.acquire_window_lease(job, ws, we, holder=worker):
+        ledger.defer(chunk.chunk_id)
+        raise RuntimeError("window held by live load; Airflow retry will re-run")
+    try:
+        task_fn(job, ws, we)
+    except Exception as exc:
+        ledger.finish(chunk.chunk_id, ok=False, error=repr(exc))
+        raise
+    else:
+        ledger.finish(chunk.chunk_id, ok=True)
+        return chunk.chunk_id
+    finally:
+        ledger.release_window_lease(job, ws, we, holder=worker)
 
 
 def build_backfill_dag(
@@ -48,26 +75,9 @@ def build_backfill_dag(
 
         @airflow_task
         def run_chunk(chunk_id: str) -> str:
-            ledger = Ledger(ledger_path)
             chunk = {c.chunk_id: c for c in chunks}[chunk_id]
-            ws = chunk.window_start.isoformat()
-            we = chunk.window_end.isoformat()
-            worker = f"airflow-{chunk_id}"
-            if not ledger.claim_specific(chunk_id, worker, max_attempts=max_attempts):
-                return chunk_id  # already done or exhausted; idempotent no-op
-            if not ledger.acquire_window_lease(job, ws, we, holder=worker):
-                ledger.finish(chunk_id, ok=False, error="window-held-by-live-load")
-                raise RuntimeError("window held by live load; Airflow retry will re-run")
-            try:
-                task_factory()(job, ws, we)
-            except Exception as exc:
-                ledger.finish(chunk_id, ok=False, error=repr(exc))
-                raise
-            else:
-                ledger.finish(chunk_id, ok=True)
-                return chunk_id
-            finally:
-                ledger.release_window_lease(job, ws, we, holder=worker)
+            return execute_chunk(ledger_path, job, chunk, task_factory(),
+                                 max_attempts=max_attempts)
 
         run_chunk.expand(chunk_id=register_chunks())
 
