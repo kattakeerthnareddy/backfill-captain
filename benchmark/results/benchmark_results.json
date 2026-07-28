@@ -1,0 +1,33 @@
+{
+  "host": {
+    "python": "3.11.15",
+    "cpus": 2
+  },
+  "noop_overhead": [
+    {
+      "chunks": 100,
+      "total_s": 0.024,
+      "chunks_per_s": 4111.6,
+      "overhead_ms_per_chunk": 0.24
+    },
+    {
+      "chunks": 1000,
+      "total_s": 0.661,
+      "chunks_per_s": 1513.9,
+      "overhead_ms_per_chunk": 0.66
+    },
+    {
+      "chunks": 5000,
+      "total_s": 8.368,
+      "chunks_per_s": 597.5,
+      "overhead_ms_per_chunk": 1.67
+    }
+  ],
+  "real_backfill_365d": {
+    "days": 365,
+    "rows_per_day": 2000,
+    "raw_s": 11.698,
+    "orchestrated_s": 13.311,
+    "overhead_pct": 13.8
+  }
+}
