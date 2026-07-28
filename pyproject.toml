@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "backfill-captain"
+version = "0.1.0"
+description = "Idempotent backfill orchestrator: chunked date-range backfills with a durable ledger, crash-safe resume, collision leases against live loads, and an Airflow DAG factory."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Keerthana Reddy Katta", email = "kattakeerthanareddy@gmail.com" }]
+dependencies = ["typer>=0.12", "duckdb>=1.0"]
+
+[project.optional-dependencies]
+airflow = ["apache-airflow-core>=3.0"]
+dev = ["pytest>=8.0", "pytest-cov>=5.0", "ruff>=0.5"]
+
+[project.scripts]
+bfc = "bfc.cli:app"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+"src/bfc/cli.py" = ["B008"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
