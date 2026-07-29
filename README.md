@@ -41,9 +41,9 @@ flowchart LR
 | SQLite (stdlib) | Durable chunk ledger and leases | OLTP shape: atomic claims as guarded UPDATEs, WAL durability, zero deployment (ADR-0001) |
 | DuckDB | Demo warehouse target | Shows the idempotent window-write pattern against a real table |
 | Typer | CLI (plan/run/status/verify) | Typed options, exit codes for CI |
-| apache-airflow-core (extra) | DAG factory adapter | Real mapped-task DAG, tested; core stays Airflow-free |
-| pytest + pytest-cov | 24 tests, 95% measured coverage | Includes the SIGKILL resume proof and collision regressions |
-| ruff + GitHub Actions | Lint and CI, coverage gate at 90% | Matrix on 3.10 and 3.12 |
+| apache-airflow-core (extra, 3.x) | DAG factory adapter | Real mapped-task DAG, tested against 3.0.2 and 3.3.0; the core stays Airflow-free and CI proves it |
+| pytest + pytest-cov | 25 tests, 94.97% measured coverage with the adapter, 97.48% on the core alone | Includes the SIGKILL resume proof and collision regressions |
+| ruff + GitHub Actions | Two CI jobs, coverage gate at 90% in both | `core` installs without Airflow on 3.10 and 3.12 and asserts the absence; `airflow-adapter` installs the extra and exercises the DAG factory |
 
 ## Quickstart
 
