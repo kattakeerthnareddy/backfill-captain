@@ -138,3 +138,14 @@ def test_claim_next_exclusion(ledger):
     ledger.defer(first["chunk_id"])
     nxt = ledger.claim_next("j", "w1", exclude=(first["chunk_id"],))
     assert nxt is not None and nxt["chunk_id"] != first["chunk_id"]
+
+
+def test_ledger_schema_reference_sql_in_sync():
+    """sql/ledger_schema.sql is a generated copy for reviewers; drift from
+    the Python source of truth fails here."""
+    from pathlib import Path
+
+    from bfc.ledger import SCHEMA
+
+    ref = Path(__file__).resolve().parents[1] / "sql" / "ledger_schema.sql"
+    assert SCHEMA.strip() in ref.read_text()
