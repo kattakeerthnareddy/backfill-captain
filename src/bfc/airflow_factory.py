@@ -55,8 +55,13 @@ def build_backfill_dag(
     max_attempts: int = 3,
 ):
     """Return an Airflow DAG that runs the backfill via dynamic task mapping."""
-    from airflow.decorators import task as airflow_task
-    from airflow.models.dag import DAG
+    # airflow.sdk is the Task SDK surface in Airflow 3.x and the only
+    # non-deprecated home for DAG and task: importing them from
+    # airflow.decorators / airflow.models.dag raises DeprecatedImportWarning
+    # on 3.3+ and is slated for removal. Deferred to call time so the core
+    # library imports with Airflow absent (ci/assert_core_has_no_airflow.py).
+    from airflow.sdk import DAG
+    from airflow.sdk import task as airflow_task
 
     chunks = plan(job, start, end, window)
 

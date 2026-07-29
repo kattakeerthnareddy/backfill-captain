@@ -39,8 +39,11 @@ def test_dag_tags_and_schedule(tmp_path):
         task_factory=lambda: (lambda job, ws, we: None),
     )
     assert "backfill-captain" in dag.tags
-    # schedule=None means manual-trigger only (Airflow 3: NullTimetable)
-    assert dag.timetable.summary.lower() in ("never", "none", "null")
+    # schedule=None means manual-trigger only, i.e. a NullTimetable.
+    # Assert on the class name, not timetable.summary: that attribute exists
+    # on Airflow 3.0 but was removed by 3.3, and a test that pins an
+    # internal accessor breaks on upgrade while the behaviour is unchanged.
+    assert type(dag.timetable).__name__ == "NullTimetable"
 
 
 def test_execute_chunk_success_and_idempotent_noop(tmp_path):
